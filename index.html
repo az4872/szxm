@@ -1654,7 +1654,14 @@ function exactPack(bin, items, _budgetMs) {
      故超时置全局 _stop，各层循环见 _stop 立即 break，递归栈立刻展开 */
   if (_stop) return false;
   if (_budgetMs && ((_nodes++) & 127) === 0 && Date.now() - _t0 > _budgetMs) { _stop = true; return false; }
-  if (k === meta.length) return true;
+  if (k === meta.length) {
+   /* [R8 202611300645] 原为 `return true`：凑满件数即返回，首个全装解常是次优布局
+      （4 件场景下行李箱只被压住 78.4%，随后被 finalize 的 floatAudit 剔除、退回 3 件）。
+      改为「全装且 floatAudit 无 bad（阈值 0.85 未改）才返回」，否则继续回溯找下一个全装解。 */
+   const _fa = floatAudit(placed);
+   if (_fa.bad.length === 0) return true;
+   return false;
+  }
   const m = meta[order[k]];
   const xs = [0], ys = [0], zs = [0];
   for (let i = 0; i < placed.length; i++) {
@@ -1718,7 +1725,7 @@ function exactPack(bin, items, _budgetMs) {
  return bestR;
 }
 
-function pack(bin, items) {
+function packOnce(bin, items) {
  /* [MERGE-v78] 合并两条线的装箱搜索，两者思路互补：
     · v52 线：4 条顺序路（体积 60/0、最长边、高度）+ anytime 精确搜索（120ms 预算）。
       解决「顺序敏感」——L03 的 13 件进 3m³ 靠这一步才到 13/13。
@@ -1821,6 +1828,26 @@ function pack(bin, items) {
   if (e && e.count > best.count) return e;
  }
  return finalize(best);
+}
+
+/* [R8 202611300620] 失败件优先重排：packOnce 的各条路都是按 items 顺序贪心推进，顺序敏感——
+   排在后面的件可能被前面已放的件挤掉它唯一的落位（R7 L01 行李箱即此型：第三箱叠上箱2 顶占掉 z40 层）。
+   做法：一次搜索完仍有 failed 件时，把首个 failed 件提到 items 首位整包重跑一次，
+   两次结果取件数多者（件数相同取 util 高）。不改 SUP_MIN / floatAudit 阈值 / 评分权重。 */
+function pack(bin, items) {
+ const r1 = packOnce(bin, items);
+ if (!r1 || !r1.failed || !r1.failed.length || items.length < 2) return r1;
+ const fname = r1.failed[0];
+ let moved = null;
+ const rest = [];
+ for (let i = 0; i < items.length; i++) {
+  if (!moved && items[i] && items[i].name === fname) moved = items[i];
+  else rest.push(items[i]);
+ }
+ if (!moved) return r1;
+ const r2 = packOnce(bin, [moved].concat(rest));
+ if (r2 && (r2.count > r1.count || (r2.count === r1.count && r2.util > r1.util + 1e-9))) return r2;
+ return r1;
 }
 
 if (typeof module !== 'undefined') module.exports = {
